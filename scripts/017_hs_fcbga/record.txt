@@ -1,0 +1,241 @@
+
+在row 27建立封裝模型，先建立sbtstrate上方的部分，先建立sbtstrate上方的部分，先建立
+2D 線架構，長23 寬23的尺寸出來，你覺得要先建立面還是線就好
+
+接下來建立underfill的尺寸，尺寸 12*14 置中
+
+在 underfill 內建建立等校bump，把這段加入
+
+! ── Die 位置與尺寸 ──
+Die_position_x = 6.565134
+Die_position_y = 4.022692
+Die_size_x     = 4.511864
+Die_size_y     = 12.847308
+
+! ── Die 底面矩形（供 BLC4 使用） ──
+! [FIX] 原先 rect_x/y/width/height 均未定義（= 0），且 "hight" 拼字錯誤
+rect_x      = Die_position_x
+rect_y      = Die_position_y
+rect_width  = Die_size_x
+rect_height = Die_size_y
+
+! ── 等效 Bump 排列 ──
+arrxy_x      = 5
+arrxy_y      = 5
+all_bump_area = 13.55039
+EQB_area     = all_bump_area / (arrxy_x*arrxy_y)   ! [FIX] * 前不可有空白，否則該行被當成註解截斷（見APDL手冊3.7節）
+cell_w       = sqrt(EQB_area)
+cell_h       = sqrt(EQB_area)
+
+
+! ============================================================
+!  SECTION 5：Die 底面幾何建立（Bump 陣列等效矩形）
+! ============================================================
+
+! 建立 Die 外框大矩形
+! [FIX] 原使用未定義的 rect_x/y/width/hight（均 = 0）
+BLC4, rect_x, rect_y, rect_width, rect_height
+
+! 計算 bump pitch 並建立等效 bump 小矩形陣列
+mode = 1
+*IF,mode,EQ,1,THEN
+    ! mode 1：最外圈與 die 邊界有間隙
+    pitch_x = (rect_width  - arrxy_x*cell_w) / (arrxy_x + 1)
+    pitch_y = (rect_height - arrxy_y*cell_h) / (arrxy_y + 1)
+    start_cx = rect_x + pitch_x + cell_w / 2
+    start_cy = rect_y + pitch_y + cell_h / 2
+*ELSEIF,mode,EQ,2,THEN
+    ! mode 2：最外圈緊貼 die 邊界，無間隙
+    pitch_x = (rect_width  - arrxy_x*cell_w) / (arrxy_x - 1)
+    pitch_y = (rect_height - arrxy_y*cell_h) / (arrxy_y - 1)
+    start_cx = rect_x + cell_w / 2
+    start_cy = rect_y + cell_h / 2
+*ENDIF
+
+n_bump = arrxy_x*arrxy_y
+*del,bump_xy
+*dim,bump_xy,array,n_bump,4
+
+*DO,j,1,arrxy_y
+    *DO,i,1,arrxy_x
+        xc = start_cx + (i-1)*(cell_w + pitch_x)
+        yc = start_cy + (j-1)*(cell_h + pitch_y)
+        BLC5, xc, yc, cell_w, cell_h, 0
+
+        bump_idx = (j-1)*arrxy_x + i
+        bump_xy(bump_idx,1) = xc - cell_w/2   ! x1
+        bump_xy(bump_idx,2) = yc - cell_h/2   ! y1
+        bump_xy(bump_idx,3) = xc + cell_w/2   ! x2
+        bump_xy(bump_idx,4) = yc + cell_h/2   ! y2
+    *ENDDO
+*ENDDO
+
+APLOT
+
+接下來要畫出 adhestive 膠的部分，膠是在 lid之下
+
+
+接下來要建立 lid 投影在平面上面的部分
+
+尺寸 長 22.6 寬 22.6 投影在上面 ，內框是長 15.6 寬 15.6
+
+
+
+現在要如何把BLC4,sbt_x1,sbt_y1,sbt_w,sbt_l與之後所建立的進行boolean
+
+row 104之後，要如何把前面建立的各做cm
+
+
+把underfill 與 Bump 原本是一組，現在要改成兩組，一組在y=0之上，一組在y=0之下，距離幫我稍微抓一下，適當就好
+，結果會變成以y=0對稱的，兩組範圍小於Lid 內框。另外cm的部分先移除
+
+row 119 先把bump cm建立回來
+
+把Lid的框選出來
+
+寫一個mac(讓hs_fcbga.txt呼叫)，來抓BLC4,sbt_x1,sbt_y1,sbt_w,sbt_l 內部的keypoint，抓到之後，分別投影到x跟y軸，用這kypoint來
+切割面
+
+ASEL,ALL
+AOVLAP,ALL
+
+不管放在AOVLAP前面還是後面，cut_area_by_kp都要能夠選kpt來進行切割才對，請修正
+
+cut_area_by_kp.mac的寫法要是，蒐集到內部keypoint的點之後，取投影到x跟y軸上的點之後，
+分成水平切割還有垂直切割這樣，盡量寫的像gui操作的流程，同時加上註解
+
+
+
+接下來要mesh，對於mesh你有什麼建議
+
+從bump area先，然後underfill，接下來lid，接下來其餘的
+
+
+
+材料部份如果有需要用到，就先用下面的
+MP, EX,   1,  25000    ! EMC
+MP, NUXY, 1,  0.25
+
+MP, EX,   2,  25000    ! EMC
+MP, NUXY, 2,  0.25
+
+MP, EX,   3,  25000    ! EMC
+MP, NUXY, 3,  0.25
+
+MP, EX,   7,  25000    ! EMC
+MP, NUXY, 7,  0.25
+MP, EX,   9,  10000    ! PP
+MP, NUXY, 9,  0.30
+MP, EX,   10, 20000    ! Core
+MP, NUXY, 10, 0.28
+MP, EX,   11,  3000    ! SR
+MP, NUXY, 11, 0.35
+MP, EX,   14, 130000   ! Chip (Silicon)
+MP, NUXY, 14, 0.28
+MP, EX,   41, 85000    ! Cu/SR layer
+MP, NUXY, 41, 0.34
+MP, EX,   42, 110000   ! Cu/PP layer
+MP, NUXY, 42, 0.34
+MP, EX,   43, 108000   ! Cu/PP layer
+MP, NUXY, 43, 0.34
+MP, EX,   44, 90000    ! Cu/SR layer
+MP, NUXY, 44, 0.34
+
+接下來我想做pcb的部分，也就是z=0之下的網格部分
+!sbt 
+sr1_t=0.015
+pp_t=0.035
+core_t=0.1
+l1_t=0.013
+l2_t=0.017
+l3_t=0.017
+l4_t=0.013
+sr2_t=0.015
+
+pcb_layers=9
+
+pcb_t(1,1)=sr1_t,1,11
+pcb_t(1,2)=l1_t,1,41
+pcb_t(1,3)=pp_t,1,9
+pcb_t(1,4)=l2_t,1,42
+pcb_t(1,5)=core_t,1,10
+pcb_t(1,6)=l3_t,1,43
+pcb_t(1,7)=pp_t,2,9
+pcb_t(1,8)=l4_t,1,44
+pcb_t(1,9)=sr2_t,1,11
+
+
+! ===== 長底部 pcb  =====
+
+
+pcb_th=0
+*do,index,1,pcb_layers
+	asel,s,loc,z,pcb_th
+	aplot
+	type,2
+	extopt,esize,pcb_t(2,index),0,
+	extopt,aclear,0
+	extopt,attr,0,0,0
+	mat,pcb_t(3,index)
+	real,_z4
+	esys,0
+	vext,all,,,0,0,-pcb_t(1,index)
+	pcb_th=-pcb_t(1,index)+pcb_th
+*enddo
+
+用這個概念把pcb做出來，總共有cu 10層，core在最中間，自行先給適當數字就好
+
+材料的部分，先用loop來建立
+
+在ROW 271 選取COMP_LID 往上DRAG一個厚度0.05，材料賦予任意
+
+
+
+接下來在 ADHESTIVE 的上拉繼續拉伸，材料是 LID(給個任意材料)，厚度 0.05*20
+
+LID在上方想繼續拉伸，彈藥連同LID內部也填滿(2D平面)一起拉伸(變成一個蓋子的概念)，要怎麼做
+
+
+為何不去Z=0的位置，複製到高度Z_TOP 然後往下長
+
+先到Z=0 複製AREA還有MESH出來到高度 ADH_T+LID_T+0.080，然後往下拉伸0.080這樣而已
+LID的內部要中空的，只有LID
+
+我的意思是去ASEL,S,LOC,Z,0的位置，選出LID內所有的AREA，複製到高度Z_CAP_TOP這樣
+
+選 COMP_BUMP 往上拉伸 0.01 賦予不同材料，在往上拉伸 0.05 賦予不同材料
+選 COMP_UFILL 往上拉伸0.06，要跟0.01+0.05共結點
+
+ENABLE_CAP = 1          ! 開關：1=執行這段，0=跳過
+
+*IF,ENABLE_CAP,EQ,1,THEN
+    ! ...蓋子那段VEXT邏輯...
+*ENDIF
+
+ESEL,S,MAT,,4,6
+ALLSEL,BELOW,ELEM
+
+!=================
+這個現象很可能不是模型真的缺東西，而是顯示上的假象——跟 NUMMRG 文件裡提到的一個已知行為有關：
+
+▎ 「某些實體/殼元素，程式會把『座標重合的面』當成內部面而不畫出來。要避免這個現象，用 /SHRINK,0.0001 把實體稍微縮小一點顯示，座標重合的面就不會被誤判成內部面而消失。」
+
+BUMP 跟 UFILL 是分開擠出、再用 NUMMRG,NODE 把交界處節點合併起來的——合併後，BUMP 四周側壁那個面，可能被畫圖程式誤判成「內部面」而不畫出來，從正上方看就剛好變成一個黑色方塊缺口，但其實元素是存在的，只是沒被畫出來。
+
+麻煩試試看：
+
+/SHRINK,0.0001
+ESEL,S,MAT,,4,6
+ALLSEL,BELOW,ELEM
+EPLOT
+
+如果黑色方塊消失、變成看得到稍微縮開一點的完整元素，就證實只是顯示問題，模型本身沒有破洞，不用改程式；/SHRINK 純粹是畫圖輔助，不影響分析結果，看完可以用 /SHRINK,0 關掉。
+
+
+!=================
+! 刪除2D元素
+ALLSEL,ALL
+ESEL,S,TYPE,,1        ! TYPE=1對應ET,1,PLANE42，選出所有2D殼元素(不是選面，是選元素)
+EDELE,ALL             ! 刪除目前選取的這些元素(殘留的2D MESH)
+ALLSEL,ALL
+
