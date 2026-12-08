@@ -1,0 +1,114 @@
+! cut_area_by_kp_line.mac (建線版)
+! 用途：模擬GUI操作流程——框選範圍內部既有的keypoint，分別投影到X軸、Y軸，
+!       把垂直線、水平線全部蒐集成同一組，只下一次ASBL切割(跟main.mac的寫法一致)。
+! 特性：不分兩次切，避免「切完垂直、水平線要再對付一堆新產生的長條邊界」這種複雜度，
+!       只對原始完整的面做一次Boolean，比較不容易在邊界重合處出錯。
+! 用法：cut_area_by_kp_line,x1,y1,w,l
+!   ARG1 = x1 (矩形範圍左下角x)
+!   ARG2 = y1 (矩形範圍左下角y)
+!   ARG3 = w  (矩形範圍寬度)
+!   ARG4 = l  (矩形範圍長度)
+! 前提：呼叫前，範圍內部需要有其他feature(例如BLC4/BLC5建出來的面)已經留下keypoint，
+!       這個macro只負責收集座標、建切割線、切割，不負責建那些feature本身。
+
+cabk_x1 = arg1
+cabk_y1 = arg2
+cabk_w  = arg3
+cabk_l  = arg4
+cabk_tol = 1e-8
+
+! 固定LOC選取的容許誤差，避免預設公差隨選取範圍大小變動(SELTOL留空=恢復預設邏輯)
+SELTOL,1e-6
+
+! ============================================================
+! 步驟1：框選範圍內部既有的keypoint(不含邊界上的)
+! 模擬GUI：Utility Menu>Select>Entities>Keypoints>By Location，框選範圍內部
+! ============================================================
+ksel,s,loc,x,cabk_x1+cabk_tol,cabk_x1+cabk_w-cabk_tol
+ksel,r,loc,y,cabk_y1+cabk_tol,cabk_y1+cabk_l-cabk_tol
+*get,cabk_kp_cnt,kp,0,count
+
+*if,cabk_kp_cnt,eq,0,then
+    allsel,all
+    SELTOL
+*else
+    *dim,cabk_x_coord,array,cabk_kp_cnt   ! 存X軸投影座標(去重後)
+    *dim,cabk_y_coord,array,cabk_kp_cnt   ! 存Y軸投影座標(去重後)
+    cabk_xn=0
+    cabk_yn=0
+
+    ! ------------------------------------------------------------
+    ! 步驟2：把框選到的每個keypoint，分別投影到X軸、Y軸並去重
+    ! 模擬GUI：List>Keypoints 逐一讀出座標，手動紀錄不重複的X、Y值
+    ! ------------------------------------------------------------
+    cabk_kid=0
+    *do,n,1,cabk_kp_cnt
+        cabk_kid=KPNEXT(cabk_kid)
+        *get,cabk_kx,kp,cabk_kid,loc,x
+        *get,cabk_ky,kp,cabk_kid,loc,y
+
+        ! -- 投影到X軸 --
+        cabk_xnew=1
+        *if,cabk_xn,gt,0,then
+            *do,u,1,cabk_xn
+                *if,abs(cabk_kx-cabk_x_coord(u)),le,cabk_tol,then
+                    cabk_xnew=0
+                *endif
+            *enddo
+        *endif
+        *if,cabk_xnew,eq,1,then
+            cabk_xn=cabk_xn+1
+            cabk_x_coord(cabk_xn)=cabk_kx
+        *endif
+
+        ! -- 投影到Y軸 --
+        cabk_ynew=1
+        *if,cabk_yn,gt,0,then
+            *do,u,1,cabk_yn
+                *if,abs(cabk_ky-cabk_y_coord(u)),le,cabk_tol,then
+                    cabk_ynew=0
+                *endif
+            *enddo
+        *endif
+        *if,cabk_ynew,eq,1,then
+            cabk_yn=cabk_yn+1
+            cabk_y_coord(cabk_yn)=cabk_ky
+        *endif
+    *enddo
+    allsel,all
+
+    ! ============================================================
+    ! 步驟3：垂直線、水平線全部蒐集成同一組(跟main.mac一樣的做法)
+    ! 模擬GUI：Main Menu>Preprocessor>Modeling>Create>Keypoints>On Working Plane 畫端點
+    !          Main Menu>Preprocessor>Modeling>Create>Lines>Lines>Straight Line 連成線
+    ! ============================================================
+    *get,cabk_kmax,kp,0,num,maxd
+    *get,cabk_lmin0,line,0,num,maxd
+    *do,u,1,cabk_xn
+        K,cabk_kmax+1,cabk_x_coord(u),cabk_y1          ! 垂直線下端點
+        K,cabk_kmax+2,cabk_x_coord(u),cabk_y1+cabk_l   ! 垂直線上端點
+        L,cabk_kmax+1,cabk_kmax+2
+        cabk_kmax=cabk_kmax+2
+    *enddo
+    *do,u,1,cabk_yn
+        K,cabk_kmax+1,cabk_x1,cabk_y_coord(u)          ! 水平線左端點
+        K,cabk_kmax+2,cabk_x1+cabk_w,cabk_y_coord(u)   ! 水平線右端點
+        L,cabk_kmax+1,cabk_kmax+2
+        cabk_kmax=cabk_kmax+2
+    *enddo
+    *get,cabk_lmax1,line,0,num,maxd
+    lsel,s,line,,cabk_lmin0+1,cabk_lmax1
+    cm,cabk_cut_lines,line
+    allsel,all
+
+    ! ============================================================
+    ! 步驟4：對範圍內目前所有選到的面(不管放AOVLAP前後、現場有幾塊面)一次切開
+    ! 模擬GUI：Main Menu>Preprocessor>Modeling>Operate>Booleans>Divide>Area by Line
+    ! ============================================================
+    allsel,all
+    asel,s,loc,x,cabk_x1,cabk_x1+cabk_w
+    asel,r,loc,y,cabk_y1,cabk_y1+cabk_l
+    asbl,all,cabk_cut_lines,,delete,keep
+    allsel,all
+    SELTOL
+*endif
