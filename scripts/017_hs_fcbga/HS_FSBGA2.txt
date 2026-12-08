@@ -1,0 +1,543 @@
+! ======================================== INIT
+FINISH                ! 先強制退回BEGIN LEVEL，不管目前卡在哪個處理器(/PREP7等)，避免/FILNAME因為不在BEGIN LEVEL被跳過
+/FILNAME,HS_FCBGA,1   ! KEY: 0=沿用舊LOG/ERR/LOCK/PAGE/OUT檔, 1=全部開新檔(舊LOCK/PAGE/OUT會刪除)
+/TITLE,HS FCBGA PACKAGE MODEL
+/UNITS,MPA             ! LABEL: USER(預設)/SI/MKS/UMKS/CGS/MPA/BFT/BIN，純記錄不做換算
+
+/UIS,MSGPOP,3           ! VALUE: 0=全顯示,1=NOTE+WARNING+ERROR,2=WARNING+ERROR(預設),3=只顯示ERROR
+/CLEAR,NOSTART          ! READ: START(預設,重讀START.ANS)/NOSTART(不重讀)，會把處理器層級打回BEGIN LEVEL
+*GET,PROC_MAX,ACTIVE,,NPROC,MAX   ! IT1NUM: CURR=目前使用中/MAX=實體+虛擬最大/MAXP=實體最大
+/CONFIG,NPROC,PROC_MAX
+
+/PREP7                  ! /CLEAR之後要重新進PREP7，後面IMMED/SHPP/BLC4等才會生效
+IMMED,0                 ! KEY: 0=不即時顯示(GUI OFF預設), 1=即時顯示(GUI ON預設)
+SHPP,OFF                ! LAB: ON/WARN/OFF/SILENT/STATUS/SUMMARY/DEFAULT，OFF=關閉形狀檢查(有風險)
+/PNUM,MAT,1             ! LABEL可選: NODE/ELEM/SEC/MAT/TYPE/REAL/ESYS/LOC/KP/LINE/AREA/VOLU/SVAL/TABNAM；KEY: 0=關,1=開
+/PNUM,KP,0
+/PNUM,LINE,0
+/PNUM,AREA,0
+/PNUM,VOLU,0
+/PNUM,NODE,0
+/PNUM,TABN,0
+/PNUM,SVAL,0
+/NUMBER,1               ! NKEY: 0=上色+顯示數字,1=只上色,2=只顯示數字,-1=都不要
+/PNUM,1
+
+
+! ======================================== MODEL
+
+PKG_X1=0
+PKG_Y1=0
+PKG_X2=23
+PKG_Y2=23
+BLC4,PKG_X1,PKG_Y1,PKG_X2-PKG_X1,PKG_Y2-PKG_Y1   ! SUBSTRATE上方外框面，角點(PKG_X1,PKG_Y1) 到 (PKG_X2,PKG_Y2)
+
+! ── UNDERFILL+BUMP 原本一組，改成兩組：以PACKAGE中心線鏡射對稱，範圍需小於LID內框 ──
+UFILL_W=7.3505
+UFILL_L=3.7870                          ! 每組獨立長度縮小，兩組+間距才能一起放進LID_IN內
+! GRP1/GRP2 的 X1/Y1 目前改為直接寫死座標（見下方），不再透過 GRP_GAP/PKG_CY 計算置中
+
+GRP1_X1=7.83283000          !上面那組
+GRP1_Y1=6.40445600+6.4
+
+GRP2_X1=7.83283000          !下面那組
+GRP2_Y1=6.40445600
+BUMP_GROUPS = 1             ! 1=只建上方 GRP1，2=建 GRP1 和 GRP2
+
+BUMP_COUNT_X  = 5
+BUMP_COUNT_Y  = 5
+TOTAL_BUMP_AREA = 4.67468986854161
+BUMP_AREA     = TOTAL_BUMP_AREA / (BUMP_COUNT_X*BUMP_COUNT_Y)   ! 注意：* 前不可留空白，否則該行會被當成註解截斷
+BUMP_W        = SQRT(BUMP_AREA)
+BUMP_H        = SQRT(BUMP_AREA)
+BUMP_COUNT    = BUMP_COUNT_X*BUMP_COUNT_Y
+BUMP_LAYOUT_MODE = 1
+
+*DEL,BUMP_BOX
+*DIM,BUMP_BOX,ARRAY,BUMP_COUNT*BUMP_GROUPS,4
+*DO,GRP,1,BUMP_GROUPS   ! GRP=1:上面那組(GRP1_X1/GRP1_Y1)，GRP=2:下面那組(GRP2_X1/GRP2_Y1)，同一套UNDERFILL+BUMP邏輯各跑一次
+    *IF,GRP,EQ,1,THEN
+        REGION_X1=GRP1_X1
+        REGION_Y1=GRP1_Y1
+    *ELSE
+        REGION_X1=GRP2_X1
+        REGION_Y1=GRP2_Y1
+    *ENDIF
+    REGION_W=UFILL_W
+    REGION_L=UFILL_L
+
+    BLC4,REGION_X1,REGION_Y1,REGION_W,REGION_L   ! UNDERFILL面(第GRP組)
+
+    *IF,BUMP_LAYOUT_MODE,EQ,1,THEN
+        BUMP_GAP_X = (REGION_W - BUMP_COUNT_X*BUMP_W) / (BUMP_COUNT_X + 1)
+        BUMP_GAP_Y = (REGION_L - BUMP_COUNT_Y*BUMP_H) / (BUMP_COUNT_Y + 1)
+        START_CX = REGION_X1 + BUMP_GAP_X + BUMP_W / 2
+        START_CY = REGION_Y1 + BUMP_GAP_Y + BUMP_H / 2
+    *ELSEIF,BUMP_LAYOUT_MODE,EQ,2,THEN
+        BUMP_GAP_X = (REGION_W - BUMP_COUNT_X*BUMP_W) / (BUMP_COUNT_X - 1)
+        BUMP_GAP_Y = (REGION_L - BUMP_COUNT_Y*BUMP_H) / (BUMP_COUNT_Y - 1)
+        START_CX = REGION_X1 + BUMP_W / 2
+        START_CY = REGION_Y1 + BUMP_H / 2
+    *ENDIF
+
+    *DO,J,1,BUMP_COUNT_Y
+        *DO,I,1,BUMP_COUNT_X
+            XC = START_CX + (I-1)*(BUMP_W + BUMP_GAP_X)
+            YC = START_CY + (J-1)*(BUMP_H + BUMP_GAP_Y)
+            BLC5, XC, YC, BUMP_W, BUMP_H, 0
+
+            BUMP_IDX = (GRP-1)*BUMP_COUNT + (J-1)*BUMP_COUNT_X + I
+            BUMP_BOX(BUMP_IDX,1) = XC - BUMP_W/2   ! X1
+            BUMP_BOX(BUMP_IDX,2) = YC - BUMP_H/2   ! Y1
+            BUMP_BOX(BUMP_IDX,3) = XC + BUMP_W/2   ! X2
+            BUMP_BOX(BUMP_IDX,4) = YC + BUMP_H/2   ! Y2
+        *ENDDO
+    *ENDDO
+*ENDDO
+
+*if,0,eq,1,THEN  !0不跑這段
+
+! ======================================== EXPORT BUMP BOXES
+*GET,HS_BUMP_ROWS,PARM,BUMP_BOX,DIM,1
+*DIM,HS_SUAG_BOX,ARRAY,HS_BUMP_ROWS,6
+*DIM,HS_CU_BOX,ARRAY,HS_BUMP_ROWS,6
+
+*DO,HS_BOX_I,1,HS_BUMP_ROWS
+    HS_SUAG_BOX(HS_BOX_I,1) = BUMP_BOX(HS_BOX_I,1)
+    HS_SUAG_BOX(HS_BOX_I,2) = BUMP_BOX(HS_BOX_I,3)
+    HS_SUAG_BOX(HS_BOX_I,3) = BUMP_BOX(HS_BOX_I,2)
+    HS_SUAG_BOX(HS_BOX_I,4) = BUMP_BOX(HS_BOX_I,4)
+    HS_SUAG_BOX(HS_BOX_I,5) = 0
+    HS_SUAG_BOX(HS_BOX_I,6) = BUMP_T1
+
+    HS_CU_BOX(HS_BOX_I,1) = HS_SUAG_BOX(HS_BOX_I,1)
+    HS_CU_BOX(HS_BOX_I,2) = HS_SUAG_BOX(HS_BOX_I,2)
+    HS_CU_BOX(HS_BOX_I,3) = HS_SUAG_BOX(HS_BOX_I,3)
+    HS_CU_BOX(HS_BOX_I,4) = HS_SUAG_BOX(HS_BOX_I,4)
+    HS_CU_BOX(HS_BOX_I,5) = BUMP_T1
+    HS_CU_BOX(HS_BOX_I,6) = BUMP_T1+BUMP_T2
+*ENDDO
+
+BOX_EXPORT,'HS_SUAG_BOX','bump_suag_elem'
+BOX_EXPORT,'HS_CU_BOX','bump_cu_elem'
+
+
+*endif
+! ======================================== 口字型 LID
+LID_EDGE = 0.2
+LID_W = 3.5
+
+LID_X1 = PKG_X1+LID_EDGE
+LID_Y1 = PKG_Y1+LID_EDGE
+LID_X2 = PKG_X2-LID_EDGE
+LID_Y2 = PKG_Y2-LID_EDGE
+
+LID_IN_X1 = LID_X1+LID_W
+LID_IN_X2 = LID_X2-LID_W
+LID_IN_Y1 = LID_Y1+LID_W
+LID_IN_Y2 = LID_Y2-LID_W
+
+! 左右條做滿高度，上下條填在左右條之間
+BLC4,LID_X1,LID_Y1,LID_W,LID_Y2-LID_Y1
+BLC4,LID_IN_X2,LID_Y1,LID_W,LID_Y2-LID_Y1
+BLC4,LID_IN_X1,LID_Y1,LID_IN_X2-LID_IN_X1,LID_W
+BLC4,LID_IN_X1,LID_IN_Y2,LID_IN_X2-LID_IN_X1,LID_W
+
+ASEL,ALL
+AOVLAP,ALL
+
+! 兩種版本切割，都可以，放在AOVLAP前後都能執行
+! CUT_AREA_BY_KP_LINE,PKG_X1,PKG_Y1,PKG_X2-PKG_X1,PKG_Y2-PKG_Y1   ! 建線版(K+L+ASBL)，目前未使用
+CUT_AREA_BY_KP_WP,PKG_X1,PKG_Y1,PKG_X2-PKG_X1,PKG_Y2-PKG_Y1     ! 工作平面版(WPOFFS+WPROTA+ASBW)，目前使用這個
+
+! ======================================== CM_BUMP
+! ── 用BUMP_BOX存的中心點座標，回頭找AOVLAP後對應的BUMP面，建立CM_BUMP ──
+! 先逐顆找出面編號存進陣列，避免直接用ASEL,A/R累加選取時互相洗掉彼此(R只會留住同時符合當次條件的面)
+*DIM,BUMP_AREA_ID,ARRAY,BUMP_COUNT*BUMP_GROUPS
+*DO,IDX,1,BUMP_COUNT*BUMP_GROUPS
+    BX_C = (BUMP_BOX(IDX,1)+BUMP_BOX(IDX,3))/2
+    BY_C = (BUMP_BOX(IDX,2)+BUMP_BOX(IDX,4))/2
+    ASEL,S,LOC,X,BX_C,BX_C
+    ASEL,R,LOC,Y,BY_C,BY_C
+    *GET,BUMP_AREA_ID(IDX),AREA,0,NUM,MIN
+*ENDDO
+
+ASEL,NONE
+*DO,IDX,1,BUMP_COUNT*BUMP_GROUPS
+    ASEL,A,AREA,,BUMP_AREA_ID(IDX)
+*ENDDO
+CM,CM_BUMP,AREA
+
+! ======================================== CM_UFILL_G1
+! ── 兩個UNDERFILL本體(扣掉BUMP後)：切割後UNDERFILL範圍內已被BUMP角點的投影線切成多塊小面(不是單一面)，
+!    不能用「形心等於矩形中心」去找單一面編號(5X5奇數排列時，矩形中心點剛好落在正中央那顆BUMP的面裡，
+!    該位置並不存在獨立的UNDERFILL本體面，之前的寫法因此永遠找不到面、CM_UFILL抓不到面積)
+!    用範圍框住整個UNDERFILL區塊，扣掉BUMP面，剩下全部面才是UNDERFILL本體
+ASEL,S,LOC,X,GRP1_X1,GRP1_X1+UFILL_W
+ASEL,R,LOC,Y,GRP1_Y1,GRP1_Y1+UFILL_L
+*DO,K,1,BUMP_COUNT*BUMP_GROUPS
+    ASEL,U,AREA,,BUMP_AREA_ID(K)
+*ENDDO
+CM,CM_UFILL_G1,AREA
+
+! ======================================== CM_UFILL
+*IF,BUMP_GROUPS,EQ,2,THEN
+    ASEL,S,LOC,X,GRP2_X1,GRP2_X1+UFILL_W
+    ASEL,R,LOC,Y,GRP2_Y1,GRP2_Y1+UFILL_L
+    CMSEL,U,CM_BUMP,AREA
+    CM,CM_UFILL_G2,AREA
+
+    CMSEL,S,CM_UFILL_G1,AREA
+    CMSEL,A,CM_UFILL_G2,AREA
+    CMDELE,CM_UFILL_G2
+*ELSE
+    CMSEL,S,CM_UFILL_G1,AREA
+*ENDIF
+CM,CM_UFILL,AREA
+
+
+! ======================================== CM_DIE
+CMSEL,S,CM_BUMP,AREA
+CMSEL,A,CM_UFILL,AREA
+CM,CM_DIE,AREA
+
+! ======================================== CM_LID
+! 排除內框，再把選集限制在外框內，保留四邊
+ASEL,S,LOC,X,LID_IN_X1,LID_IN_X2
+ASEL,R,LOC,Y,LID_IN_Y1,LID_IN_Y2
+ASEL,INVE
+ASEL,R,LOC,X,LID_X1,LID_X2
+ASEL,R,LOC,Y,LID_Y1,LID_Y2
+CM,CM_LID,AREA
+
+! ======================================== CM_LID_CAP
+! 上蓋涵蓋外框內的全部面，包含中央開口
+ASEL,S,LOC,X,LID_X1,LID_X2
+ASEL,R,LOC,Y,LID_Y1,LID_Y2
+CM,CM_LID_CAP,AREA
+
+! ======================================== DELETE
+CMDELE,CM_UFILL_G1   ! 暫存component用完即刪除
+ALLSEL,ALL
+
+NUMCMP,AREA
+ALLSEL,ALL
+
+! ======================================== CM_SUBSTRATE，只是為了mesh而做
+ASEL,S,LOC,X,PKG_X1,PKG_X2
+ASEL,R,LOC,Y,PKG_Y1,PKG_Y2
+CMSEL,U,CM_BUMP,AREA
+CMSEL,U,CM_UFILL,AREA
+CMSEL,U,CM_LID,AREA
+CM,CM_SUBSTRATE,AREA
+ALLSEL,ALL
+
+! /EOF
+
+
+! ======================================== MESH
+
+ET,1,MESH200             ! MESH-ONLY元素，不貢獻解、不影響結構分析結果，
+KEYOPT,1,1,6             ! KEYOPT(1)=6：3D QUADRILATERAL、4節點(無中間節點)，對應原本PLANE42的四邊形MESH
+
+MESH_SIZE_BUMP  = 0.4    ! BUMP邊長0.736MM，約3-4顆元素橫跨(粗估值，先求能跑，之後再依分析結果調整)
+MESH_SIZE_UFILL = 0.4    ! UNDERFILL內BUMP間隙約1.39MM
+MESH_SIZE_LID   = 0.4    ! LID 四邊的面內網格尺寸
+MESH_SIZE_SBT   = 0.4    ! SUBSTRATE大面空曠區
+MESH_SIZE_DIE   = 0.4    ! DIE
+MESH_SIZE_LID_CAP   = 0.4    ! LID CAP
+
+ALLSEL,ALL
+CMSEL,S,CM_BUMP,AREA
+LSLA,S
+LESIZE,ALL,MESH_SIZE_BUMP,,,,0,,,0,
+
+ALLSEL,ALL
+CMSEL,S,CM_UFILL,AREA
+LSLA,S
+LESIZE,ALL,MESH_SIZE_UFILL,,,,0,,,0,
+
+ALLSEL,ALL
+CMSEL,S,CM_LID,AREA
+LSLA,S
+LESIZE,ALL,MESH_SIZE_LID,,,,0,,,0,
+
+ALLSEL,ALL
+CMSEL,S,CM_SUBSTRATE,AREA
+LSLA,S
+LESIZE,ALL,MESH_SIZE_SBT,,,,0,,,0,
+
+
+ALLSEL,ALL
+CMSEL,S,CM_DIE,AREA
+LSLA,S
+LESIZE,ALL,MESH_SIZE_DIE,,,,0,,,0,
+
+ALLSEL,ALL
+CMSEL,S,CM_LID_CAP,AREA
+LSLA,S
+LESIZE,ALL,MESH_SIZE_LID_CAP,,,,0,,,0,
+
+
+
+
+MSHKEY,2                 ! KEY: 0=FREE MESH(預設)，1=強制MAPPED MESH(面不是3或4邊的簡單形狀會直接失敗)，
+                         !      2=能MAP就MAP、不行才自動退回FREE MESH(不會報錯中斷)；這裡選2是因為AOVLAP後
+                         !      幾乎都是矩形格，絕大多數都能MAP成乾淨的QUAD，少數退化形狀才會落回FREE MESH。
+                         !      注意：MSHKEY,2時，退回FREE MESH的那幾塊面，SMARTSIZE會被強制關閉(文件原文如此)
+MSHAPE,0,2D              ! KEY: 0=四邊形(2D)/六面體(3D)，1=三角形(2D)/四面體(3D)；
+                         ! DIMENSION: 2D=面(AREA)網格，3D=體(VOLUME)網格。
+                         ! 這裡設0,2D=針對2D面網格指定用四邊形(不要三角形)；MSHKEY,2退回FREE MESH時
+                         ! 也會盡量維持四邊形(搭配 MOPT,SPLIT能不能劈成三角形是另一個獨立開關，見下面)
+
+! ── 其他常用MESH控制指令(先註解掉，需要時再依情況打開/調整參數) ──
+! SMRTSIZE,4              ! 智慧網格尺寸等級1(最細)~10(最粗)，FREE MESH時自動抓合理尺寸，
+                           ! 跟目前「每條線都手動LESIZE」的做法是二選一，不要同時開
+! MOPT,TRANS,1.5           ! FREE MESH過渡區的元素尺寸變化比例(預設約2.0)，數值越小過渡越平緩、元素數越多
+! MOPT,SPLIT,ON            ! FREE MESH時允許把不易MAP的三角形自動劈成四邊形(搭配MSHAPE,0,2D)
+! MSHMID,1                 ! 中間節點(MIDSIDE NODE)選項：0=保留(預設)，1=全部捨去(降階為線性)，2=邊界保留/內部捨去
+                           ! KEYOPT(1)=6本身已經是無中間節點的設定可忽略；之後若改用有中間節點的KEYOPT才需要考慮
+! KSCON,NPT,DELR,KCTIP,NTHET,RRAT   ! 在指定KEYPOINT周圍建立放射狀漸變的網格密集區(常用在BUMP角點等應力集中處)
+! ESIZE,SIZE,NDIV          ! 全域預設元素尺寸(另一種設尺寸的方式，效果類似LESIZE,ALL但不用先選線；
+                           ! 跟目前分區域LESIZE的做法是二選一，不要同時開)
+
+ALLSEL,ALL
+AMESH,ALL
+! /eof
+
+ALLSEL,ALL
+
+! *GET,MESH_ELEM_CNT,ELEM,0,COUNT
+! *GET,MESH_NODE_CNT,NODE,0,COUNT
+! *STATUS,MESH_ELEM_CNT
+! *STATUS,MESH_NODE_CNT
+
+! /PNUM,AREA,0
+! /PNUM,ELEM,1
+! /NUMBER,1
+! EPLOT                     ! 目視確認：CM_BUMP附近細網格、CM_SUBSTRATE大面粗網格，無破洞/重疊
+
+! /EOF
+! ======================================== MATERIAL
+MAT_COUNT = 50
+*DO,I,1,MAT_COUNT
+    MP,EX, I, 25000
+    MP,NUXY, I, 0.25
+*ENDDO
+
+! ======================================== PCB
+ET,2,SOLID185
+TYPE,2  
+
+SR1_T  = 0.021
+SR2_T  = 0.021
+CU_T   = 0.015
+CU_T1  = 0.022
+PP_T   = 0.030
+CORE_T = 0.400
+
+PCB_LAYERS = 21            ! SR1(1)+COPPER(10)+PP(8)+CORE(1)+SR2(1) = 21層
+*DIM,PCB_T,ARRAY,3,PCB_LAYERS   ! PCB_T(1,N)=厚度, PCB_T(2,N)=厚度方向分割數, PCB_T(3,N)=材料編號
+PCB_T(1,1)  = SR1_T ,1,11   ! SR1
+PCB_T(1,2)  = CU_T  ,1,41   ! L1 (緊鄰SR1)
+PCB_T(1,3)  = PP_T  ,1,9    ! PP
+PCB_T(1,4)  = CU_T  ,1,42   ! L2
+PCB_T(1,5)  = PP_T  ,1,9    ! PP
+PCB_T(1,6)  = CU_T  ,1,43   ! L3
+PCB_T(1,7)  = PP_T  ,1,9    ! PP
+PCB_T(1,8)  = CU_T  ,1,42   ! L4
+PCB_T(1,9)  = PP_T  ,1,9    ! PP
+PCB_T(1,10) = CU_T  ,1,43   ! L5 (緊鄰CORE)
+PCB_T(1,11) = CORE_T,1,10   ! CORE (置中)
+PCB_T(1,12) = CU_T  ,1,43   ! L6 (緊鄰CORE，鏡射L5)
+PCB_T(1,13) = PP_T  ,1,9    ! PP
+PCB_T(1,14) = CU_T  ,1,42   ! L7
+PCB_T(1,15) = PP_T  ,1,9    ! PP
+PCB_T(1,16) = CU_T  ,1,43   ! L8
+PCB_T(1,17) = PP_T  ,1,9    ! PP
+PCB_T(1,18) = CU_T  ,1,42   ! L9
+PCB_T(1,19) = PP_T  ,1,9    ! PP
+PCB_T(1,20) = CU_T  ,1,44   ! L10(緊鄰SR2)
+PCB_T(1,21) = SR2_T ,1,11   ! SR2
+
+ALLSEL,ALL
+PCB_TH=0
+*DO,INDEX,1,PCB_LAYERS
+    ASEL,S,LOC,Z,PCB_TH
+    TYPE,2
+    EXTOPT,ESIZE,PCB_T(2,INDEX),0,
+    EXTOPT,ACLEAR,0           ! VAL1: 0=擠出後保留這層2D MESH(預設,不清除)，1=擠出後清除該2D MESH
+    EXTOPT,ATTR,0,0,0
+    MAT,PCB_T(3,INDEX)
+    ESYS,0
+    VEXT,ALL,,,0,0,-PCB_T(1,INDEX)
+    PCB_TH=-PCB_T(1,INDEX)+PCB_TH
+*ENDDO
+ALLSEL,ALL
+
+
+
+! /EOF
+
+
+! ======================================== ADHESTIVE
+CMSEL,S,CM_LID,AREA
+ADH_T = 0.1
+DRAG_T = ADH_T
+DRAG_N = 0.05
+DRAG_M = 1
+DRAG,DRAG_T,DRAG_N,DRAG_M           ! 往+Z(往上)擠出ADH_T，目標網格尺寸0.05，材料先任意指定1
+ALLSEL,ALL
+! /EOF
+! ======================================== LID
+ASEL,S,LOC,Z,ADH_T          ! 選取ADHESIVE擠出後，目前在Z=ADH_T的頂面
+LID_T  = 0.460
+DRAG_T = LID_T
+DRAG_N = 0.08
+DRAG_M = 50
+DRAG,DRAG_T,DRAG_N,DRAG_M   ! 接續 ADHESIVE 繼續往+Z(往上)擠出 LID_T，目標網格尺寸0.08，材料先任意指定50(代表LID)
+ALLSEL,ALL
+! /EOF
+
+! ======================================== 接續LID 做出CAP
+CAP_T = 0.96-0.5
+Z_CAP_TOP = ADH_T+LID_T+CAP_T   ! 複製過去的目標高度(=LID頂面高度+CAP_T)
+
+ALLSEL,ALL
+CMSEL,S,CM_LID_CAP,AREA             ! 直接用MODEL區塊已經建好的CM_LID_CAP，不用現場重新選取
+AGEN,2,ALL,,,0,0,Z_CAP_TOP,0,0,0     ! ITIME=2(複製1份)，NA1=ALL(代表上面選到的全部面)，
+                                      ! DZ=Z_CAP_TOP(從Z=0複製到這個高度)，NOELEM=0(連AREA的MESH一起複製)，
+                                      ! IMOVE=0(產生新AREA，原本Z=0那塊保留不動)
+ALLSEL,ALL
+ASEL,S,LOC,Z,Z_CAP_TOP       ! 選到剛複製過去、在Z_CAP_TOP高度的那塊面(含已複製好的MESH)
+DRAG_T = -CAP_T
+! DRAG_N = 0.02
+DRAG_M = 50
+DRAG,DRAG_T,DRAG_N,DRAG_M   ! CAP_T前面加負號，從Z_CAP_TOP往下(-Z)擠回LID頂面，目標網格尺寸0.08(沿用LID設定)，材料50
+ALLSEL,ALL
+
+! /EOF
+! ======================================== BUMP STACK
+BUMP_T1 = 0.02                ! BUMP第一層厚度，suag的
+BUMP_T2 = 0.04                ! BUMP第二層厚度，cu的
+
+ALLSEL,ALL
+CMSEL,S,CM_BUMP,AREA
+DRAG_T = BUMP_T1
+DRAG_N = 0.01
+DRAG_M = 4
+DRAG,DRAG_T,DRAG_N,DRAG_M   ! 往+Z(往上)擠出BUMP_T1，目標網格尺寸0.01，材料先任意指定4(BUMP第一層)
+ALLSEL,ALL
+
+ALLSEL,ALL
+ASEL,S,LOC,Z,BUMP_T1          ! 選取BUMP第一層擠出後，目前在Z=BUMP_T1的頂面
+DRAG_T = BUMP_T2
+! DRAG_N = 0.0125
+DRAG_M = 5
+DRAG,DRAG_T,DRAG_N,DRAG_M   ! 往+Z(往上)擠出BUMP_T2，接續BUMP第一層，目標網格尺寸0.01(沿用BUMP第一層設定)，材料先任意指定5(BUMP第二層)
+ALLSEL,ALL
+
+! /EOF
+
+! ======================================== UNDERFILL 1
+ALLSEL,ALL
+CSYS,0
+CM,UF_OLD_VOL,VOLU           ! 記錄 UNDERFILL 1 擠出前已有的體
+
+CMSEL,S,CM_UFILL,AREA
+DRAG_T = BUMP_T1
+DRAG_N = 0.01
+DRAG_M = 6
+DRAG,DRAG_T,DRAG_N,DRAG_M
+ALLSEL,ALL
+
+! ======================================== UNDERFILL 2
+DRAG_T = BUMP_T2
+DRAG_N = 0.01
+DRAG_M = 6
+
+! 取得材料 6 的最高節點 Z
+ESEL,S,MAT,,DRAG_M
+NSLE,S
+*GET,UF_TOP_Z,NODE,0,MXLOC,Z
+
+! 只從 UNDERFILL 1 新增的體選取頂面
+ALLSEL,ALL
+CMSEL,U,UF_OLD_VOL,VOLU
+CMDELE,UF_OLD_VOL
+ASLV,S
+ASEL,R,LOC,Z,UF_TOP_Z
+
+DRAG,DRAG_T,DRAG_N,DRAG_M
+ALLSEL,ALL
+! ======================================== DIE
+ALLSEL,ALL
+ASEL,S,LOC,Z,BUMP_T1+BUMP_T2       ! 直接選BUMP+UFILL疊起來後自然生成的頂面，不要再從CM_DIE(Z=0)複製一次，否則會跟這個頂面重疊成重複面
+DRAG_T = 0.450
+DRAG_N = 0.08
+DRAG_M = 7
+DRAG,DRAG_T,DRAG_N,DRAG_M   ! 往+Z(往上)擠出DIE厚度0.450，目標網格尺寸0.08，材料先任意指定7(DIE)
+ALLSEL,ALL
+
+! ======================================== TIM
+ALLSEL,ALL
+ASEL,S,LOC,Z,BUMP_T1+BUMP_T2+0.45  ! 直接選DIE擠出後自然生成的頂面，不要再從CM_DIE(Z=0)複製一次，否則會跟這個頂面重疊成重複面
+DRAG_T = 0.05
+DRAG_N = 0.025
+DRAG_M = 8
+DRAG,DRAG_T,DRAG_N,DRAG_M   ! 往+Z(往上)擠出TIM厚度0.05，目標網格尺寸0.025，材料先任意指定8(TIM)
+ALLSEL,ALL
+
+
+ALLSEL,ALL
+ACLEAR,ALL
+ALLSEL,ALL
+NUMMRG,NODE
+ALLSEL,ALL
+
+! ======================================== CUT SR1
+ALLSEL,ALL
+CSYS,0
+
+SR1_MAT = PCB_T(3,1)
+SR1_ZC = -SR1_T/2
+SR1_CUT_T = 0.01
+
+! 選基板上表面左下角的節點
+NSEL,S,LOC,X,PKG_X1
+NSEL,R,LOC,Y,PKG_Y1
+NSEL,R,LOC,Z,0
+
+! 從相連元素篩出 SR1，取最小元素編號作為種子
+ESLN,S,0
+ESEL,R,MAT,,SR1_MAT
+ESEL,R,CENT,Z,SR1_ZC
+*GET,SR1_SEED,ELEM,0,NUM,MIN
+
+ALLSEL,ALL
+/COM,SR1 corner seed element = %SR1_SEED%
+CUT_ELEMENT,SR1_SEED,,SR1_CUT_T
+
+*if,0,eq,1,THEN  !0不跑這段
+
+! ======================================== ASSIGN BUMP MATERIALS
+ALLSEL,ALL
+CSYS,0
+
+HS_SUAG_MAT = 4
+HS_CU_MAT = 5
+
+BOX_IMPORT_CM,'bump_suag_elem','bump_suag_elem','ELEM'
+CMSEL,S,bump_suag_elem,ELEM
+ESEL,R,TYPE,,2
+EMODIF,ALL,MAT,HS_SUAG_MAT
+
+ALLSEL,ALL
+BOX_IMPORT_CM,'bump_cu_elem','bump_cu_elem','ELEM'
+CMSEL,S,bump_cu_elem,ELEM
+ESEL,R,TYPE,,2
+EMODIF,ALL,MAT,HS_CU_MAT
+ALLSEL,ALL
+
+
+*endif
