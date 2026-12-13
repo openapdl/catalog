@@ -1,0 +1,444 @@
+!! ================================================================
+!! cut_element.mac
+!! 輸入一個種子元素 ID，自動找出該元素所在的「整層」（與種子元素
+!! Z 方向厚度範圍相同、TYPE 相同的所有選取中元素），把每個元素沿
+!! 全域 Z 方向（厚度方向）切成上下兩個新元素，材料/實常數/元素
+!! 座標系沿用原元素，原元素刪除、相鄰元素共用的節點正確合併。
+!!
+!! 用法（unknown-command 方式呼叫，不寫 *USE）：
+!!   /psearch,'本巨集所在資料夾路徑\'   ! 需在 Begin level（/PREP7 之前）下達一次
+!!   cut_element,元素ID                ! 例：cut_element,1234      （切成 2 等分）
+!!   cut_element,元素ID,等分數         ! 例：cut_element,1234,3    （切成 3 等分）
+!!   cut_element,元素ID,,上層厚度      ! 例：cut_element,1234,,0.3 （切成上下兩層，
+!!                                       上層厚度=0.3，下層=原厚度-0.3）
+!!
+!! 參數：
+!!   ARG1 = 種子元素 ID（數值）
+!!   ARG2 = 沿厚度方向要切成幾等分（數值，選填，預設 2；省略或填 0
+!!          都視為預設值 2，必須 >= 2）。只要 ARG3 > 0，ARG2 會被
+!!          忽略，改用 ARG3 的「厚度模式」。
+!!   ARG3 = 上層厚度尺寸（數值，選填，省略或填 0 表示不啟用，改用
+!!          ARG2 的等分模式）。>0 時固定切成上下兩層：上層厚度=ARG3，
+!!          下層厚度=該層原厚度-ARG3，必須 0 < ARG3 < 該層原厚度。
+!!
+!! 假設與限制：
+!!   1. 模型沿全域 Z 方向逐層 drag/VEXT 拉伸而成（本工作區既有 drag
+!!      流程 011_ansys/011_drag_tag/ 的慣例），厚度方向固定為 Z，
+!!      不提供其他方向選項。
+!!   2. 支援 SOLID185 的「標準 8 節點六面體」，以及轉角/過渡區常見的
+!!      「退化 6 節點三角柱」（node3=node4、node7=node8，即 ANSYS 文件
+!!      定義的 K=L、O=P wedge 樣式）。若種子元素或同層候選元素是
+!!      SOLID186/187 等高階元素（有中節點），或是金字塔/四面體等其他
+!!      退化樣式，巨集會在判斷形狀階段偵測並報錯中止，不會產生錯誤
+!!      幾何。形狀判斷在切換 CSYS,0 之前就會先對種子元素做一次。
+!!   3. 假設同一層在水平方向（XY）為等厚度（即同層其他元素的 Z 範圍
+!!      應與種子元素一致）；若偵測到不一致，整支巨集不做任何修改即
+!!      中止（先驗證、後執行，避免模型被切一半）。
+!! ================================================================
+/prep7
+!! -------- 使用者可調整參數（內部容差常數，一般不需更動） --------
+_ce_ztol = 1.0e-6   ! 判斷「同一層」Z 範圍是否一致的容差
+_ce_mtol = 1.0e-6   ! NUMMRG,NODE 合併重合節點的容差
+!! ----------------------------------------------------------------
+
+!! 重複呼叫 cut_element 時，這些陣列參數在前一次呼叫就已經存在，直接
+!! *DIM 會跳出「Redimensioning parameter ... will erase all current
+!! values, SHOULD THE *DIM COMMAND BE EXECUTED?」的互動確認視窗。
+!! Par= （後面留白）是 APDL 刪除參數的寫法，刪除後再 *DIM 就是建立
+!! 全新參數，不會觸發這個確認視窗；若參數原本就不存在，Par= 也不會
+!! 報錯，可以安全地每次呼叫都先刪一次。
+_ce_narr=
+_ce_six=
+*dim,_ce_narr,array,8   ! 暫存元素 8 個角點節點編號，供形狀判斷使用
+*dim,_ce_six,array,6    ! 退化三角柱判斷時，暫存 I,J,K,M,N,O 6 個相異節點
+
+!! ---- 0. 存檔目前狀態，巨集結束後還原 ----
+*get,_ce_ocsys,active,0,csys
+*get,_ce_otype,active,0,type
+*get,_ce_omat,active,0,mat
+*get,_ce_oreal,active,0,real
+*get,_ce_oesys,active,0,esys
+_ce_err = 0
+_ce_seed = arg1
+
+!! ---- 0b. 解析 ARG2（等分數）/ ARG3（上層厚度），先讀值，實際驗證
+!!         要等到種子元素厚度 T 算出來（第 2 步）後才有辦法做，因為
+!!         ARG3 的合法範圍 (0, T) 要跟 T 比較。
+_ce_ndiv = arg2
+*if,_ce_ndiv,eq,0,then
+    _ce_ndiv = 2
+*endif
+_ce_thick = arg3
+
+!! ---- 1. 判斷種子元素形狀（8 節點六面體 / 6 節點退化三角柱）----
+!! 刻意放在 CSYS,0 之前：純粹是節點編號的連接關係判斷，與座標系無關；
+!! 先確定形狀合法再切換座標系，失敗時完全不會動到模型或目前設定。
+esel,s,elem,,_ce_seed
+*get,_ce_nsel,elem,0,count
+*if,_ce_nsel,ne,1,then
+    /com, *** cut_element 錯誤：找不到元素 %_ce_seed% 或該元素未被選取 ***
+    _ce_err = 1
+*endif
+
+*if,_ce_err,eq,0,then
+    *get,_ce_n9,elem,_ce_seed,node,9
+    *if,_ce_n9,ne,0,then
+        /com, *** cut_element 錯誤：元素 %_ce_seed% 非線性元素（可能是 SOLID186/187 等有中節點的高階元素），不支援 ***
+        _ce_err = 1
+    *endif
+*endif
+
+_ce_seed_shape = 0
+*if,_ce_err,eq,0,then
+    *get,_ce_narr(1),elem,_ce_seed,node,1
+    *get,_ce_narr(2),elem,_ce_seed,node,2
+    *get,_ce_narr(3),elem,_ce_seed,node,3
+    *get,_ce_narr(4),elem,_ce_seed,node,4
+    *get,_ce_narr(5),elem,_ce_seed,node,5
+    *get,_ce_narr(6),elem,_ce_seed,node,6
+    *get,_ce_narr(7),elem,_ce_seed,node,7
+    *get,_ce_narr(8),elem,_ce_seed,node,8
+
+    _ce_dup = 0
+    *do,_ce_p,1,7
+        *do,_ce_q,_ce_p+1,8
+            *if,_ce_narr(_ce_p),eq,_ce_narr(_ce_q),then
+                _ce_dup = 1
+            *endif
+        *enddo
+    *enddo
+
+    *if,_ce_dup,eq,0,then
+        !! 8 個節點兩兩相異 -> 標準六面體
+        _ce_seed_shape = 8
+    *else
+        !! 依 ANSYS Element Reference 2.5.3 節定義的退化三角柱樣式：
+        !! node3=node4（K=L）、node7=node8（O=P），其餘 I,J,K,M,N,O 相異
+        *if,_ce_narr(3),eq,_ce_narr(4),then
+            *if,_ce_narr(7),eq,_ce_narr(8),then
+                _ce_six(1) = _ce_narr(1)
+                _ce_six(2) = _ce_narr(2)
+                _ce_six(3) = _ce_narr(3)
+                _ce_six(4) = _ce_narr(5)
+                _ce_six(5) = _ce_narr(6)
+                _ce_six(6) = _ce_narr(7)
+                _ce_dup6 = 0
+                *do,_ce_p,1,5
+                    *do,_ce_q,_ce_p+1,6
+                        *if,_ce_six(_ce_p),eq,_ce_six(_ce_q),then
+                            _ce_dup6 = 1
+                        *endif
+                    *enddo
+                *enddo
+                *if,_ce_dup6,eq,0,then
+                    _ce_seed_shape = 6
+                *endif
+            *endif
+        *endif
+    *endif
+
+    *if,_ce_seed_shape,eq,0,then
+        /com, *** cut_element 錯誤：元素 %_ce_seed% 是本巨集不支援的退化形狀（不是標準六面體，也不是 K=L/O=P 樣式的退化三角柱，可能是金字塔/四面體），中止 ***
+        _ce_err = 1
+    *endif
+*endif
+
+csys,0
+
+!! ---- 2. 取種子元素厚度範圍與 TYPE ----
+*if,_ce_err,eq,0,then
+    esel,s,elem,,_ce_seed
+    nsle,s,all
+    *get,_ce_zbot,node,0,mnloc,z
+    *get,_ce_ztop,node,0,mxloc,z
+*endif
+
+*if,_ce_err,eq,0,then
+    esel,s,elem,,_ce_seed
+    *get,_ce_type,elem,_ce_seed,attr,type
+*endif
+
+!! ---- 2b. 決定切層模式（等分 or 厚度），驗證參數，算出各刀的切割
+!!          比例 _ce_cutfrac(1..m)（m = 結果層數 _ce_nparts - 1）----
+*if,_ce_err,eq,0,then
+    _ce_total_t = _ce_ztop - _ce_zbot
+
+    *if,_ce_thick,gt,0,then
+        !! 厚度模式：ARG3 > 0，固定切成兩層，上層厚度 = ARG3
+        *if,_ce_thick,ge,_ce_total_t-_ce_ztol,then
+            /com, *** cut_element 錯誤：ARG3（上層厚度）= %_ce_thick% 大於等於該層總厚度 %_ce_total_t%，下層厚度會變成 0 或負的，中止 ***
+            _ce_err = 1
+        *endif
+        *if,_ce_err,eq,0,then
+            _ce_nparts = 2
+            _ce_cutfrac=
+            *dim,_ce_cutfrac,array,1
+            _ce_cutfrac(1) = 1 - _ce_thick/_ce_total_t
+        *endif
+    *else
+        !! 等分模式：ARG3 未給或 <= 0，沿用 ARG2（等分數）
+        *if,_ce_ndiv,lt,2,then
+            /com, *** cut_element 錯誤：ARG2（等分數）= %_ce_ndiv% 不合法，必須 >= 2 ***
+            _ce_err = 1
+        *endif
+        *if,_ce_err,eq,0,then
+            _ce_nparts = _ce_ndiv
+            _ce_cutfrac=
+            *dim,_ce_cutfrac,array,_ce_nparts-1
+            *do,_ce_k,1,_ce_nparts-1
+                _ce_cutfrac(_ce_k) = _ce_k/_ce_nparts
+            *enddo
+        *endif
+    *endif
+*endif
+
+!! ---- 3. 選出同一層候選元素集合 ----
+*if,_ce_err,eq,0,then
+    esel,all
+    esel,r,cent,z,_ce_zbot,_ce_ztop
+    esel,r,type,,_ce_type
+    *get,_ce_ne,elem,0,count
+    *if,_ce_ne,eq,0,then
+        /com, *** cut_element 錯誤：同層候選元素數為 0，異常 ***
+        _ce_err = 1
+    *endif
+*endif
+
+!! ---- 4. 走訪選取集合，快照成固定陣列（後續不再依賴即時選取） ----
+*if,_ce_err,eq,0,then
+    !! 同上，重複呼叫時先刪除再 *DIM，避免跳出重新定義確認視窗
+    _ce_elist=
+    _ce_shapearr=
+    *dim,_ce_elist,array,_ce_ne
+    *dim,_ce_shapearr,array,_ce_ne   ! 存每個候選元素的形狀判斷結果（6 或 8）
+    !! ELNEXT(E)：在「目前選取集合」中，找出元素編號大於 E 的下一個被
+    !! 選取元素；找不到則回傳 0。ELNEXT(0) 等於「選取集合中編號最小的
+    !! 元素」。這裡從 _ce_e=0 開始，每輪迴圈把上一輪的結果再丟回去，
+    !! 就能照編號由小到大走訪完整個候選集合，存進 _ce_elist 當固定
+    !! 快照（後續步驟不再依賴即時選取狀態）。
+    _ce_e = 0
+    *do,_ce_i,1,_ce_ne
+        _ce_e = elnext(_ce_e)
+        _ce_elist(_ce_i) = _ce_e
+    *enddo
+*endif
+
+!! ---- 5. 驗證迴圈：確認每個候選元素形狀合法（六面體或退化三角柱）
+!!         且厚度範圍與種子元素一致 ----
+*if,_ce_err,eq,0,then
+    *do,_ce_i,1,_ce_ne
+        *if,_ce_err,eq,0,then
+            _ce_e = _ce_elist(_ce_i)
+
+            *get,_ce_n9,elem,_ce_e,node,9
+            *if,_ce_n9,ne,0,then
+                /com, *** cut_element 錯誤：同層元素 %_ce_e% 非線性元素（可能是 SOLID186/187 等有中節點的高階元素），中止（未修改模型） ***
+                _ce_err = 1
+            *endif
+
+            _ce_eshape = 0
+            *if,_ce_err,eq,0,then
+                *get,_ce_narr(1),elem,_ce_e,node,1
+                *get,_ce_narr(2),elem,_ce_e,node,2
+                *get,_ce_narr(3),elem,_ce_e,node,3
+                *get,_ce_narr(4),elem,_ce_e,node,4
+                *get,_ce_narr(5),elem,_ce_e,node,5
+                *get,_ce_narr(6),elem,_ce_e,node,6
+                *get,_ce_narr(7),elem,_ce_e,node,7
+                *get,_ce_narr(8),elem,_ce_e,node,8
+
+                _ce_dup = 0
+                *do,_ce_p,1,7
+                    *do,_ce_q,_ce_p+1,8
+                        *if,_ce_narr(_ce_p),eq,_ce_narr(_ce_q),then
+                            _ce_dup = 1
+                        *endif
+                    *enddo
+                *enddo
+
+                *if,_ce_dup,eq,0,then
+                    _ce_eshape = 8
+                *else
+                    *if,_ce_narr(3),eq,_ce_narr(4),then
+                        *if,_ce_narr(7),eq,_ce_narr(8),then
+                            _ce_six(1) = _ce_narr(1)
+                            _ce_six(2) = _ce_narr(2)
+                            _ce_six(3) = _ce_narr(3)
+                            _ce_six(4) = _ce_narr(5)
+                            _ce_six(5) = _ce_narr(6)
+                            _ce_six(6) = _ce_narr(7)
+                            _ce_dup6 = 0
+                            *do,_ce_p,1,5
+                                *do,_ce_q,_ce_p+1,6
+                                    *if,_ce_six(_ce_p),eq,_ce_six(_ce_q),then
+                                        _ce_dup6 = 1
+                                    *endif
+                                *enddo
+                            *enddo
+                            *if,_ce_dup6,eq,0,then
+                                _ce_eshape = 6
+                            *endif
+                        *endif
+                    *endif
+                *endif
+
+                *if,_ce_eshape,eq,0,then
+                    /com, *** cut_element 錯誤：同層元素 %_ce_e% 是本巨集不支援的退化形狀（不是標準六面體，也不是 K=L/O=P 樣式的退化三角柱，可能是金字塔/四面體），中止（未修改模型） ***
+                    _ce_err = 1
+                *else
+                    _ce_shapearr(_ce_i) = _ce_eshape
+                *endif
+            *endif
+
+            *if,_ce_err,eq,0,then
+                *get,_ce_z1,node,_ce_narr(1),loc,z
+                *get,_ce_z5,node,_ce_narr(5),loc,z
+                _ce_ezbot = _ce_z1
+                _ce_eztop = _ce_z5
+                *if,_ce_ezbot,gt,_ce_eztop,then
+                    _ce_tmp = _ce_ezbot
+                    _ce_ezbot = _ce_eztop
+                    _ce_eztop = _ce_tmp
+                *endif
+                _ce_dzb = abs(_ce_ezbot-_ce_zbot)
+                _ce_dzt = abs(_ce_eztop-_ce_ztop)
+                *if,_ce_dzb,gt,_ce_ztol,then
+                    /com, *** cut_element 錯誤：元素 %_ce_e% 的下底 Z 與種子元素不一致，整層非等厚，中止（未修改模型） ***
+                    _ce_err = 1
+                *endif
+                *if,_ce_dzt,gt,_ce_ztol,then
+                    /com, *** cut_element 錯誤：元素 %_ce_e% 的上頂 Z 與種子元素不一致，整層非等厚，中止（未修改模型） ***
+                    _ce_err = 1
+                *endif
+            *endif
+        *endif
+    *enddo
+*endif
+
+!! ---- 6. 執行迴圈：逐一切成 _ce_nparts 層 ----
+!! I-M、J-N、K-O 三條邊一律沿邊長、依 _ce_cutfrac(1.._ce_nparts-1)
+!! 的比例內插出新節點、連同兩端原本的節點，變成 _ce_nparts+1 層
+!! （六面體與退化三角柱都需要，因為三角柱的 K、O 本來就兼任退化後
+!! 的 L、P）。差別只在第 4 條邊 (L,P)：標準六面體（shape=8）才需要
+!! 額外內插 (L,P) 這條邊，建出一般的 8 節點新元素；退化三角柱
+!! （shape=6）因為 L=K、P=O，不額外內插第 4 條邊，改用 ANSYS 文件
+!! 定義的退化樣式直接呼叫 E（第 4、8 欄分別重複第 3、7 欄），明確
+!! 建出正確的退化三角柱子元素。
+!! _ce_cutfrac 在第 2b 步已經依「等分模式」或「厚度模式」算好（兩種
+!! 模式差別只在 _ce_cutfrac 怎麼算，這裡完全不用分支），_ce_lay
+!! (邊,層) 存每條邊上、由下到上第 0~_ce_nparts 層（陣列索引
+!! 1~_ce_nparts+1）的節點編號；_ce_nparts=2 時就是舊版「只切一半」
+!! 的特例（每條邊只多 1 個中點、變成 2 個新元素）。
+*if,_ce_err,eq,0,then
+    !! 元素若是由 VEXT/VDRAG 等由實體（VOLUME）拉伸產生，會與該 VOLUME
+    !! 保持關聯，此時直接 EDELE 會被拒絕並印出「attached to VOLUME ...
+    !! cannot be deleted」。MODMSH,DETACH 會把目前的有限元素模型（節點/
+    !! 元素）與實體模型（關鍵點/線/面/體）之間的關聯整個解除，但不會刪除
+    !! 實體模型本身；解除之後才能用 EDELE 直接刪除/重建元素。DETACH 後
+    !! 無法再用 VSEL/ASEL 之類「從實體模型反查網格」的選取方式，但本巨集
+    !! 全程只用 ESEL（依元素本身的屬性/位置）選取，不受影響。
+    !! MODMSH,DETACH 在互動模式下一定會跳出「CLEAR, SELECT, and MESH
+    !! boundary condition commands are not possible after MODMSH」的
+    !! Warning 對話框，需要手動按 Close 才能繼續；/UIS,MSGPOP,3 把
+    !! 跳窗層級調成「只有 Error 才跳對話框」，Note/Warning 一律只印到
+    !! 輸出視窗不跳窗，訊息本身不會少、只是不中斷流程。這個設定是整個
+    !! ANSYS Session 層級的，叫完這支巨集後仍會保持生效。
+    /uis,msgpop,3
+    modmsh,detach
+
+    !! _ce_bot/_ce_top(1~4) = 四條邊各自的底/頂節點（I,J,K,L / M,N,O,P）；
+    !! _ce_lay(邊,層) 是每條邊內插後、由下到上各層的節點編號，重複呼叫
+    !! 時先刪除再 *DIM 避免跳出重新定義確認視窗（同前面 _ce_narr 等）。
+    _ce_bot=
+    _ce_top=
+    _ce_lay=
+    *dim,_ce_bot,array,4
+    *dim,_ce_top,array,4
+    *dim,_ce_lay,array,4,_ce_nparts+1
+
+    *get,_ce_nmax0,node,0,num,max
+
+    *do,_ce_i,1,_ce_ne
+        _ce_e = _ce_elist(_ce_i)
+        _ce_shape = _ce_shapearr(_ce_i)
+
+        *get,_ce_bot(1),elem,_ce_e,node,1
+        *get,_ce_bot(2),elem,_ce_e,node,2
+        *get,_ce_bot(3),elem,_ce_e,node,3
+        *get,_ce_bot(4),elem,_ce_e,node,4
+        *get,_ce_top(1),elem,_ce_e,node,5
+        *get,_ce_top(2),elem,_ce_e,node,6
+        *get,_ce_top(3),elem,_ce_e,node,7
+        *get,_ce_top(4),elem,_ce_e,node,8
+
+        *get,_ce_emat,elem,_ce_e,attr,mat
+        *get,_ce_etype,elem,_ce_e,attr,type
+        *get,_ce_ereal,elem,_ce_e,attr,real
+        *get,_ce_eesys,elem,_ce_e,attr,esys
+
+        !! 標準六面體要內插 4 條邊 (I-M,J-N,K-O,L-P)，退化三角柱只有
+        !! 3 條相異邊 (I-M,J-N,K-O)，K/O 同時兼任退化後的 L/P
+        _ce_numedge = 4
+        *if,_ce_shape,eq,6,then
+            _ce_numedge = 3
+        *endif
+
+        *do,_ce_ei,1,_ce_numedge
+            _ce_a = _ce_bot(_ce_ei)
+            _ce_b = _ce_top(_ce_ei)
+            *get,_ce_xa,node,_ce_a,loc,x
+            *get,_ce_ya,node,_ce_a,loc,y
+            *get,_ce_za,node,_ce_a,loc,z
+            *get,_ce_xb,node,_ce_b,loc,x
+            *get,_ce_yb,node,_ce_b,loc,y
+            *get,_ce_zb,node,_ce_b,loc,z
+
+            _ce_lay(_ce_ei,1) = _ce_a
+            *do,_ce_k,1,_ce_nparts-1
+                _ce_frac = _ce_cutfrac(_ce_k)
+                _ce_px = _ce_xa+_ce_frac*(_ce_xb-_ce_xa)
+                _ce_py = _ce_ya+_ce_frac*(_ce_yb-_ce_ya)
+                _ce_pz = _ce_za+_ce_frac*(_ce_zb-_ce_za)
+                n,,_ce_px,_ce_py,_ce_pz
+                *get,_ce_newn,node,0,num,max
+                _ce_lay(_ce_ei,_ce_k+1) = _ce_newn
+            *enddo
+            _ce_lay(_ce_ei,_ce_nparts+1) = _ce_b
+        *enddo
+
+        !! 還原該元素原本的屬性指標，再依層建出 _ce_nparts 個新元素
+        mat,_ce_emat
+        type,_ce_etype
+        real,_ce_ereal
+        esys,_ce_eesys
+
+        *do,_ce_k,1,_ce_nparts
+            *if,_ce_shape,eq,8,then
+                e,_ce_lay(1,_ce_k),_ce_lay(2,_ce_k),_ce_lay(3,_ce_k),_ce_lay(4,_ce_k),_ce_lay(1,_ce_k+1),_ce_lay(2,_ce_k+1),_ce_lay(3,_ce_k+1),_ce_lay(4,_ce_k+1)
+            *else
+                !! 退化三角柱：第 4、8 欄重複第 3、7 欄
+                e,_ce_lay(1,_ce_k),_ce_lay(2,_ce_k),_ce_lay(3,_ce_k),_ce_lay(3,_ce_k),_ce_lay(1,_ce_k+1),_ce_lay(2,_ce_k+1),_ce_lay(3,_ce_k+1),_ce_lay(3,_ce_k+1)
+            *endif
+        *enddo
+
+        edele,_ce_e
+    *enddo
+
+    !! ---- 7. 合併相鄰元素各自建立、座標重合的中點節點 ----
+    !! NUMMRG,NODE 只會處理目前選取中的節點；為避免誤合併模型中其他
+    !! 原本就刻意重合的節點（例如接觸元素 CONTA174/TARGE170 介面的
+    !! 重合節點對），只選取本次執行迴圈新建立的節點範圍（編號介於
+    !! 迴圈開始前的最大節點編號 _ce_nmax0 與目前最大節點編號之間）
+    !! 再做合併，不對全模型做 NUMMRG。
+    *get,_ce_nmax1,node,0,num,max
+    nsel,s,node,,_ce_nmax0+1,_ce_nmax1
+    nummrg,node,_ce_mtol
+*endif
+
+!! ---- 8. 還原進入巨集前的狀態 ----
+csys,_ce_ocsys
+type,_ce_otype
+mat,_ce_omat
+real,_ce_oreal
+esys,_ce_oesys
+allsel
